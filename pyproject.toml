@@ -1,0 +1,18 @@
+[tool.poetry]
+name = "rpachallenge"
+version = "0.1.0"
+description = ""
+authors = ["Miguel Santos <88354791+miguelssouza@users.noreply.github.com>"]
+readme = "README.md"
+
+[tool.poetry.dependencies]
+python = "^3.10"
+selenium = "^4.38.0"
+pandas = "^2.3.3"
+openpyxl = "^3.1.5"
+streamlit = "^1.40.0"
+
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
