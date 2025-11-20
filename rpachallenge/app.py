@@ -190,7 +190,7 @@ st.markdown(
     <div class="app-header">
         <div class="app-header-left">
             <div class="app-badge">
-                <span>??</span><span>RPA Challenge – Orquestrador</span>
+                <span>RPA Challenge – Orquestrador</span>
             </div>
             <div class="app-title">AdviceRPA Console</div>
             <div class="app-subtitle">
@@ -232,11 +232,19 @@ class StreamlitReporter(Reporter):
     def __init__(
         self,
         container: st.delta_generator.DeltaGenerator | None = None,
+        use_status: bool = True,
+        show_steps: bool = True,
+        show_logs: bool = True,
+        show_final_message: bool = True,
         *_: Any,
         **__: Any,
     ) -> None:
         """Initialize reporter with optional container for logs and progress."""
         self.root = container or st.container()
+        self.use_status = use_status
+        self.show_steps = show_steps
+        self.show_logs = show_logs
+        self.show_final_message = show_final_message
         self.current_step: st.delta_generator.DeltaGenerator | None = None
         self.progress_bar = self.root.progress(0.0)
         self.progress_text = self.root.empty()
@@ -244,28 +252,57 @@ class StreamlitReporter(Reporter):
 
     def start_step(self, title: str) -> None:
         """Start a new step section and reset progress display."""
-        self.current_step = self.root.status(title, state="info", expanded=False)
+        if not self.show_steps:
+            # In quiet mode we don't render per-step components.
+            self.current_step = None
+            self._last_status = "info"
+            return
+        if self.use_status:
+            # Use valid Streamlit status state: "running"
+            self.current_step = self.root.status(title, state="running", expanded=False)
+        else:
+            # Simple textual header inside the container
+            self.current_step = self.root
+            self.current_step.markdown(f"**{title}**")
         self._last_status = "info"
 
     def info(self, message: str) -> None:
         """Log an informational message for the current step."""
+        if not self.show_logs:
+            return
         if self.current_step is None:
-            self.current_step = self.root.status("", state="info", expanded=False)
+            if self.use_status:
+                # Default to "running" while we stream info logs
+                self.current_step = self.root.status("", state="running", expanded=False)
+            else:
+                self.current_step = self.root
         self.current_step.write(message)
         self._last_status = "info"
 
     def success(self, message: str) -> None:
         """Log a success message for the current step."""
+        if not self.show_logs:
+            return
         if self.current_step is None:
-            self.current_step = self.root.status("", state="info", expanded=False)
-        self.current_step.write(message)
+            if self.use_status:
+                self.current_step = self.root.status("", state="running", expanded=False)
+            else:
+                self.current_step = self.root
+        prefix = "✅ " if not self.use_status else ""
+        self.current_step.write(prefix + message)
         self._last_status = "success"
 
     def failure(self, message: str) -> None:
         """Log a failure message for the current step."""
+        if not self.show_logs:
+            return
         if self.current_step is None:
-            self.current_step = self.root.status("", state="error", expanded=False)
-        self.current_step.write(message)
+            if self.use_status:
+                self.current_step = self.root.status("", state="error", expanded=False)
+            else:
+                self.current_step = self.root
+        prefix = "❌ " if not self.use_status else ""
+        self.current_step.write(prefix + message)
         self._last_status = "error"
 
     def progress(self, current: int, total: int, message: str) -> None:
@@ -273,19 +310,29 @@ class StreamlitReporter(Reporter):
         if total:
             fraction = max(0.0, min(current / total, 1.0))
             self.progress_bar.progress(fraction, text=message)
-        self.progress_text.write(f"[{current}/{total}] {message}")
+        if self.show_logs:
+            self.progress_text.write(f"[{current}/{total}] {message}")
 
     def final(self, message: str) -> None:
         """Render the final message for the current step with status styling."""
+        if not self.show_final_message:
+            return
+
+        if not self.use_status:
+            # For plain mode, just write the final message
+            target = self.current_step or self.root
+            target.write(message)
+            return
+
         if self.current_step is None:
-            self.current_step = self.root.status("Resultado", state="info", expanded=False)
+            self.current_step = self.root.status("Resultado", state="running", expanded=False)
         # Update status visual state when supported
         state = (
             "error"
             if self._last_status == "error"
             else "complete"
             if self._last_status == "success"
-            else "info"
+            else "running"
         )
         update = getattr(self.current_step, "update", None)
         if callable(update):
@@ -400,16 +447,24 @@ with tab_config:
 # Containers para logs na aba de execucao
 with tab_execution:
     st.markdown(
-        "<div class='panel'><div class='panel-title'>Resposta aos Question?rios</div>",
+        "<div class='panel'><div class='panel-title'>Resposta aos Questionários</div>",
         unsafe_allow_html=True,
     )
     execution_panel = st.container()
+    validation_panel = execution_panel
     st.markdown("</div>", unsafe_allow_html=True)
 
 def run_validation(data_bytes: bytes) -> bool:
     """Execute dry-run validation and update session state accordingly."""
     temp_path = write_temp_xlsx(data_bytes)
-    reporter = StreamlitReporter(validation_panel)
+    # Validation: only progress bar + final message (sem status por etapa)
+    reporter = StreamlitReporter(
+        validation_panel,
+        use_status=False,
+        show_steps=False,
+        show_logs=False,
+        show_final_message=False,  # ocultar mensagem final "Dry-run concluido"
+    )
 
     cfg = WorkflowConfig(
         data_source=temp_path,
@@ -443,7 +498,13 @@ def run_validation(data_bytes: bytes) -> bool:
 def run_execution(data_bytes: bytes) -> None:
     """Execute the full workflow and surface results in the execution panel."""
     temp_path = write_temp_xlsx(data_bytes)
-    reporter = StreamlitReporter(execution_panel)
+    # In execution mode, show only global progress bar + final message.
+    reporter = StreamlitReporter(
+        execution_panel,
+        use_status=False,
+        show_steps=False,
+        show_logs=False,
+    )
 
     cfg = WorkflowConfig(
         data_source=temp_path,
@@ -482,26 +543,26 @@ if validate_clicked:
     st.session_state["last_action"] = "validate"
     data = store_upload_bytes(uploaded_file)
     if not data:
-        st.toast("Envie uma planilha XLSX para validar.", icon="??")
+        st.toast("Envie uma planilha XLSX para validar.")
     else:
         ok = run_validation(data)
         if ok:
-            st.toast(st.session_state.validation_message, icon="?")
+            st.toast(st.session_state.validation_message)
         else:
-            st.toast(st.session_state.validation_message, icon="?")
+            st.toast(st.session_state.validation_message)
 
 if execute_clicked:
     st.session_state["last_action"] = "execute"
     data = store_upload_bytes(uploaded_file) or st.session_state.uploaded_bytes
     if not data:
-        st.toast("Envie uma planilha para executar.", icon="??")
+        st.toast("Envie uma planilha para executar.")
     else:
         ok = run_validation(data)
         if ok:
-            st.toast(st.session_state.validation_message, icon="?")
+            st.toast(st.session_state.validation_message)
             run_execution(data)
         else:
-            st.toast(st.session_state.validation_message, icon="?")
+            st.toast(st.session_state.validation_message)
 
 
 
